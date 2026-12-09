@@ -1,0 +1,702 @@
+\documentclass{article}
+
+% if you need to pass options to natbib, use, e.g.:
+\PassOptionsToPackage{round}{natbib}
+% before loading nips_2017
+%
+% to avoid loading the natbib package, add option nonatbib:
+% \usepackage[nonatbib]{nips_2017}
+
+% \usepackage{nips_2017}
+
+% to compile a camera-ready version, add the [final] option, e.g.:
+\usepackage[final]{nips_2017}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{amsmath}
+% \documentclass{article}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{multicol}
+% \usepackage[round]{natbib}
+\bibliographystyle{plainnat}
+
+\title{Layer-wise elastic weight consolidation with fine-tuning}
+
+% The \author macro works with any number of authors. There are two
+% commands used to separate the names and addresses of multiple
+% authors: \And and \AND.
+%
+% Using \And between authors leaves it to LaTeX to determine where to
+% break the lines. Using \AND forces a line break at that point. So,
+% if LaTeX puts 3 of 4 authors names on the first line, and the last
+% on the second line, try using \AND instead of \And before the third
+% author name.
+
+\author{
+  Obinna Asinugo \& Eric Eaton \\
+  Dept. Computer Science, University of Pennsylvania\\
+  \texttt{\{asinugo,eeaton\}@seas.upenn.edu}
+  %% examples of more authors
+  %% \And
+  %% Coauthor \\
+  %% Affiliation \\
+  %% Address \\
+  %% \texttt{email} \\
+  %% \AND
+  %% Coauthor \\
+  %% Affiliation \\
+  %% Address \\
+  %% \texttt{email} \\
+  %% \And
+  %% Coauthor \\
+  %% Affiliation \\
+  %% Address \\
+  %% \texttt{email} \\
+  %% \And
+  %% Coauthor \\
+  %% Affiliation \\
+  %% Address \\
+  %% \texttt{email} \\
+}
+
+\begin{document}
+% \nipsfinalcopy is no longer used
+
+\maketitle
+
+\begin{abstract}
+    In this paper, we aim to automatically determine which layers should be transferred by penalizing weight movements by their importance as measured by the Fisher information. \textit{Layer-wise elastic weight consolidation} imposes a layer-dependent elastic weight penalty, $\lambda_l$, on each layer of a deep convolutional neural network.  In general, we expect a penalty of zero on the fully connected layers and a monotonic increase towards to the feature input layer. Preliminary results show that layer-wise elastic weight consolidation not only selects the optimal weights for mitigating catastrophic interference but also those weights that will boost forward-transfer performance. Such results may have interesting implications for the domains of transfer, multi-task, and lifelong learning.
+\end{abstract}
+
+\section{Introduction}
+
+A first instinct when training a deep convolutional neural network (DCNN) may be to train the network from scratch. In practice, however, DCNNs maintain a high number of parameters, usually in the order of millions, so training the network from scratch is not the most efficient solution. For example, training modern DCNNs across multiple GPUs on ImageNet will take 2-3 weeks \citep{krizhevsky2012imagenet}. Furthermore, it is rare to have a dataset of sufficient size, and we know that if we train on such a small dataset this may lead to overfitting. Therefore, we observe that training deep learning models can be limited by computational power, dataset size, and optimal hyper-parameterization \citep{azizpour2016factors}. 
+
+One way to overcome these problems in deep learning is to employ transfer learning \citep{bengio2012deep, caruana1995learning}, a method that enables the deep learning model to share deep, generic representations between the source and target models. More specifically, we train the deep learning model on the source task, then transfer learned features to the target model or network, which is then trained on the target task. So long as the features from the source and target task do not drastically differ, this approach will tend to yield successful results \citep{yosinski2014transferable, azizpour2016factors}. Such an approach is used in the following applications: (1) training of DCNNs on target tasks where the target dataset is small or limited in size and (2) improving the performance of the task model by using the source model as a non-random initialization point.
+
+When dealing with DCNNs, the general transfer learning approach is to copy the first $n$ layers of the pre-trained (source) network to the first $n$ layers of the target network \citep{yosinski2014transferable}. We then randomly initialize the remaining layers. Note that it is best if the pre-trained network is trained on a large source dataset so it can build generic representations that can be used by the target network, and thus avoid the problem of overfitting \citep{sermanet2013overfeat, donahue2014decaf, zeiler2014visualizing}. At this point, one can choose whether to fine-tune the transferred features, in which case the errors from the target task are backpropagated; or freeze the transferred features in their respective layer, in which case the weights remain constant while training on the target task.   
+
+Studies have exhibited state-of-the-art results when transferring knowledge between layers in DCNNs, particularly when freezing the lower layers and fine-tuning the higher layers, which maintain more specific features of a given task \citep{donahue2014decaf, zeiler2014visualizing}. However, choosing which layers to fine-tune in a DCNN still seems to rely on ad-hoc criteria for measuring task relatedness \citep{yosinski2014transferable, azizpour2016factors}. Furthermore, in the process of fine-tuning these DCNNs, the network suffers from catastrophic interference, causing an abrupt decrease in the source task performance. Catastrophic interference is the phenomenon where training a neural network on new information interferes with previously learned knowledge \citep{mcclelland1995there, mccloskey1989catastrophic}  by overwritting this knowledge with newly acquired knowledge. The result of catastrophic interference is a substantial decrease in performance on the old task. 
+
+In this paper, we aim to automatically determine which layers should be transferred by penalizing weight movements by their importance as measured by the Fisher information \citep{pascanu2013revisiting, eskin2004laplace}. This can be implemented by utilizing a layer-dependent elastic weight penalty, $\lambda_l$. In general we expect a penalty of zero on the fully connected layers and a monotonic increase towards to the feature input layer. In contrast to previous applications of elastic weight consolidation (EWC) \citep{kirkpatrick2017overcoming}, the emphasis of this work is on transfer rather than overcoming catastrophic interference. We will, however, acknowledge and exhibit the effects of catastrophic interference while fine-tuning DCNNs and examine whether EWC is a viable option to mitigate catastrophic interference. 
+
+\section{Related Work}
+
+Several examples of transfer between DCNNs exist in literature. The common method amongst most of these examples is to freeze the lower layers, containing more general features, and fine-tune the higher layers, which contain more specific features to the task \citep{yosinski2014transferable}. These methods, as described below, manually select which layers to fine-tune or freeze based on resulting transfer performance. Our work primarily focuses on developing new method for automatically determining which layers to be transferred or fine-tuned across DCNNs. Below, we describe two papers that inspires our ideas and are most relevant to our work. 
+
+\subsection{Transferability in convolutional neural networks}
+
+It is common for the first layer in deep neural networks to learn more standard features, such Gabon filters or color blobs, across different natural image datasets and even different training objectives \citep{lee2009convolutional, krizhevsky2012imagenet, yosinski2014transferable} . The higher layers, however, learn more specific features related to the task. In terms of how to select which layers to transfer, \citet{yosinski2014transferable} developed a method for determining which layers are \textit{general} or \textit{specific} based on transfer performance. In other words, they use transfer performance to measure how well learned features at a particular layer transfer from the source task to the target task. 
+
+\citet{yosinski2014transferable} define the source and target tasks as the image classification of non-overlapping subsets of ImageNet. To conduct transfer, they first train an AlexNet \citep{krizhevsky2012imagenet} on the source task. Then, they choose a layer $n$ from the set of layers and transfer the first $n$ layers from the source network to the target network (a new AlexNet) used to learn the target task. The remaining layers in the target network are randomly initialized. During training, the randomly initialized weights are fine-tuned while the transferred weights are kept frozen. Their results show that as $n$ grows larger, the transfer performance of the target network increases. They also show that the transferability of a pre-trained network is related to the similarity between the source and target dataset. 
+
+We adopt a similar training setup as \citet{yosinski2014transferable} by defining the source and target tasks as the image classification of non-overlapping subsets of ImageNet for one of our transfer experiments. However, instead of using transfer performance as a metric of generality for particular layers and thus manually freezing or fine-tuning weights in these layers, we impose a layer-dependent elastic weight penalty, $\lambda_l$, to automatically determine which layers to be transferred by penalizing weight movements. Lower layers toward the feature input layer will have a higher elastic weight penalty and thus experience slower weight movement, particularly since the features in these layers are more general across networks. Higher layers, however, are expected to have a lower elastic weight penalty and thus experience faster weight movement since the features in these layers more specific to the task. In addition to the examining this method on subsets of ImageNet, we perform transfer on more complex datasets, such as subsets of CIFAR-100 \citep{krizhevsky2009learning}, thus increasing the complexity of the experiment. We also implement layer-wise elastic weight consolidation on more complex DCNNs, such as ResNet \citep{he2016deep}. 
+
+\subsection{Elastic weight consolidation}
+
+\citet{kirkpatrick2017overcoming} proposed a regularization method that performs task-specific synaptic (weight) consolidation, otherwise known as \textit{elastic weight consolidation}. EWC adds a regularization term, an elastic weight penalty ($\lambda_l$), to the loss function, $\mathcal{L}$, which constrains or slows down the weight movement by the importance to the previous task, $\theta_S$, as measured by the Fisher information matrix, $F$:  
+\begin{align}
+    \mathcal{L} = \mathcal{L}_T(\theta) + \sum_i \frac{\lambda}{2} F_i (\theta_i - \theta_{S, i})^2 
+\end{align}
+
+where $\mathcal{L}_T$ is the loss for the target task, $\lambda$ is the elastic weight penalty, and $i$ is the $i$th sample.  
+
+\citet{kirkpatrick2017overcoming} have shown that EWC works successfully to mitigate catastrophic interference in both a supervised and reinforcement learning setting. Although this method has shown success in mitigating catastrophic interference, our work focuses on how to extend EWC to fine-tuning DCNNs. In particular, we take advantage of the elastic weight penalty by imposing it on a subset of convolutional and fully-connected layers. This should automatically determine which layers to be transferred or fine-tuned by slowing weight movement by their importance to the previous task as measured by the Fisher information. 
+
+\section{Layer-wise elastic weight consolidation}
+
+
+Our work aims to extend EWC to fine-tuning DCNNs . \textit{Layer-wise elastic weight consolidation} imposes a layer-dependent elastic weight penalty, $\lambda_l$, on each layer of a deep convolutional neural network as shown in Figure 1.  By imposing an EWC penalty on a subset of convolutional and fully-connected layers, we can automatically determine which layers to be transferred or fine-tuned by slowing weight movement by their importance to the previous task as measured by the Fisher information. In general, we expect a penalty of zero on the fully connected layers and a monotonic increase towards to the feature input layer. \\
+
+ The initial architecture we employed was a simple, 4-layered CNN. The first convolutional layer has 32 5$\times$5 filters, a ReLU activation, and a stride of 1. The following max-pooling layer has a 2 $\times$ 2 filter with a stride of 2. The second convolutional layer applies 64 5 $\times$ 5 filters with a ReLU activation function followed by another max pooling layer with a 2 $\times$ 2 filter and a stride of 2. Note that after each of the convolutional layers, we conduct batch normalization to ensure that the scale of the dimensions for each feature extraction remains the same \citep{ioffe2015batch}. We flattened the resulting feature extractions from the second max-pooling layer and fed them into the penultimate fully-connected layer, which has 1024 output neurons, a dropout regularization rate of 0.75, and a ReLU actiavtion. Finally, the top fully-connected layer takes in the output from the previous fully-connected layer and uses a softmax activation function to compute the score for digit target class (0-9). In other words, the top fully-connected layer has 10 output neurons representing the score (probability) for each target digit. \\
+ 
+ We first train the source network on the source task using standard gradient descent. All layers are then transferred to the target network and an EWC penalty, $\lambda_l$,  is applied to a particular subset of layers. The convolutional layers that are not chosen for layer-wise EWC ($\lambda_l = 0$) are kept frozen. If an EWC penalty is not applied to the fully-connected layers ($FC_1$ and $FC_2$), these layers are randomly reinitialized; otherwise, we keep the transferred fully-connected layers and apply an EWC penalty. 
+ 
+ \begin{figure}[h]
+    \centering
+    \includegraphics[width=14cm]{architecture.png}
+    \caption{Overview of layer-wise elastic weight consolidation. \textit{Top row}: The source network is trained using standard gradient descent on the source task. The labeled rectangles (i.e. $Conv_1$ or $FC_1$) represent the weights learned in the respective convolutional and fully-connected layers. The red color indicates that the layer was initially trained on the source task. The oval dividers between each network layer represent the activation function for the respective network layer. \textit{Bottom row}: Before training on the target network, all layers from the source network are transferred to the target network. The blue color denotes that we are training on the target task via standard gradient descent. An elastic weight penalty, $\lambda_l$, is applied to each network layer. During training, we either freeze (lock) the appropriate convolutional layers or allow the layers to learn (unlock) the target task. The fully-connected layers are either randomly initialized (gray) with $\lambda_l = 0$ or maintain their initialization from the source network (red) with a non-zero $\lambda_l$.}
+\end{figure} 
+ 
+\section{Experiments}
+
+The set of experiments for analyzing layer-wise EWC is outlined below. We focus on current experiments ran to-date and briefly touch upon future experiments that may challenge the performance of layer-wise EWC in more complex settings. 
+
+\subsection{Current Experiments}
+
+We explore whether layer-wise elastic consolidation could boost transfer performance on learning a complex set of tasks, while also mitigating catastrophic interference. For these experiments, we employed the simple CNN architecture described in Figure 1. \\
+
+\begin{table}[h]
+  \label{sample-table}
+  \centering
+  \begin{tabular}{lllcc}
+    \toprule
+    \toprule
+    Experiments & EWC Layers & Frozen Layers & Reinitialized FC Layers & Notation  \\
+    \midrule
+    1 & $\text{conv}_2$ & $\text{conv}_1$ & yes & $\text{ewc}_{2,1, no \ fc}$   \\
+    2 & $\text{conv}_{1-2}$ & none & yes & $\text{ewc}_{2,2, no \ fc}$     \\
+    3 & $\text{conv}_2$ + $\text{fc}_{1-2}$ & $\text{conv}_1$ & no & $\text{ewc}_{2,1, fc}$ \\ 
+    4 & $\text{conv}_{1-2}$ + $\text{fc}_{1-2}$ & none & no  & $\text{ewc}_{2,2, fc}$\\ 
+    5 & $\text{fc}_{1-2}$ & $\text{conv}_{1-2}$ &  no & $\text{ewc}_{2,0, fc}$\\ 
+    \bottomrule
+  \end{tabular}
+  \caption{Set of current experiments for analyzing layer-wise EWC.} 
+\end{table}
+
+
+The set of tasks was constructed from the MNIST dataset \citep{lecun1999object}. To permute the pixels in each sample, we adopted the method used by \cite{bengio2013empirical}. As a result, source and target tasks were of equal difficulty but required different solutions. We acknowledge that this may not be the best transfer scenario, but it suffices for conducting preliminary experiments and testing the effects of layer-wise EWC. \\
+
+
+For the each experiment, we first trained the source network on the source task. We then transferred all layers to the target network and applied EWC on a particular subset of layers as outlined in Table 1 (for example, the first convolutional layer is denoted as $\text{conv}_1$ whereas the first fully-connected layer is denoted as $\text{fc}_1$). Experiments 1-2 and 3-5 can be separated into two sets of different experiments, where the former focuses on the effects of applying EWC to only the convolutional layers, while the latter analyzes the effects of applying EWC to both to convolutional layers and top fully-connected layers. \\
+
+We denote the transfer experiments as `$\text{ewc}_{n, j, fc/no \ fc}$', where $n$ represents transferring the first $n$ convolutional layers, $j$ represents freezing the $j$ convolutional layers, and $fc/no \ fc$ designates whether we are apply EWC to the fully-connected layers. Note that for each experiment, we also varied the magnitude of the EWC penalty, $\lambda_l \in \{0, 20, \cdots, 200\}$, to observe whether the strength of the EWC penalty had an effect on transfer performance. The baseline for each experiment is an EWC penalty of $\lambda_l = 0$. Similar to \cite{kirkpatrick2017overcoming}, we train the CNN with vanilla stochastic gradient descent (SGD) to generate catastrophic interference. The training parameters were held constant across all experiments (see Appendix for details). Code for reproducing the experiment can be found here.\footnote{https://github.com/asinugobi/ewc}    
+
+
+\subsection{Future Experiments}
+
+In future experiments, we hope to test layer-wise EWC on AlexNet pre-trained on ImageNet \citep{krizhevsky2012imagenet} and CIFAR-100 \citep{krizhevsky2009learning}. Furthermore, we will analyze the effects of using natural values, $\lambda_l = 1$, and unnatural values, $\lambda_l \gg 1$, of EWC penalties as outlined in Table 2. We also hope to employ a ResNet \citep{he2016deep} pre-trained on the same datasets in order to observe the performance of layer-wise EWC on a more complex DCNN architecture.
+
+\begin{table}[h]
+  \label{sample-table}
+  \centering
+  \begin{tabular}{llc}
+    \toprule
+    \toprule
+    Experiments & Dataset & EWC Penalties ($\lambda_l$) \\
+    \midrule
+    1 (baseline) & ImageNet & 0 \\
+    2 & ImageNet & 1 \\
+    3 & ImageNet & $\gg 1$ \\
+    4 (baseline) & CIFAR-100 & 0 \\
+    5 & CIFAR-100 & 1 \\
+    6 & CIFAR-100 & $\gg 1$ \\
+    \bottomrule
+  \end{tabular}
+  \caption{Set of future experiments for analyzing layer-wise EWC.} 
+\end{table}
+
+Note that to transfer on these datasets, we would need to create a non-overlapping subsets of data for each respective dataset, as outlined by \cite{yosinski2014transferable}. All experiments would be performed using Keras and-or tensorflow high-level APIs with GD+momentum. 
+
+
+
+
+\section{Discussion}  
+
+In this section, we discuss the effects of layer-wise elastic consolidation and whether it can be used to boost transfer performance on a set of complex tasks. We will also acknowledge the occurrence of catastrophic interference in our experiments and explore whether layer-wise elastic consolidation is an effective method for mitigating catastrophic interference. 
+
+\subsection{Transfer Performance}
+  
+
+ To evaluate the effects of transfer performance and EWC, the experiments were split up in such a manner that we could evaluate two general scenarios: (1) applying EWC to convolutional layers only with reinitialization of the top fully-connected layers ($\text{ewc}_{2,1, no \ fc}$ and $\text{ewc}_{2,2, no \ fc}$) and (2) applying EWC to both convolutional and fully-connected layers without reinitilization of the top fully-connected layers ($\text{ewc}_{2,1, fc}$, $\text{ewc}_{2,2, fc}$, and $\text{ewc}_{2,0, fc}$). We plotted the test accuracy performance (fraction correct) of the target network on both the target and source tasks for varying EWC penalties (see Appendix for detailed results). Note that the results for an EWC penalty of $\lambda_l = 0$ denoted the baseline.
+ 
+ When we consider the experiments in which we apply EWC to the convolutional layers only while reinitializing the top fully-connected layers, we observe the greatest transfer performance boost on the target task. Between $\text{ewc}_{2,1, no \ fc}$ and $\text{ewc}_{2,2, no \ fc}$, there was 13-16\% increase in the target task performance relative to the baseline. The increase in performance was greater during  $\text{ewc}_{2,2, no \ fc}$ compared to  $\text{ewc}_{2,1, no \ fc}$, suggesting that the more convolutional layers EWC is applied to, the greater the performance. On the other hand, however, we also experienced the most significant drop off in source task performance after transfer for these two particular experiments. In other words, catastrophic interference is most prevalent in these two experiments. Between both experiments, the performance of the target network on the source task decreased by 77-78\% post-transfer. Thus, we see that there is a trade-off-- we can boost transfer performance on the target task using layer-wise EWC at the expense of post-transfer performance on the source task. 
+ 
+ When applying EWC to both the convolutional layers while not reinitializing the top fully-connected layers, we observe a smaller gain in transfer performance on the target task. The maximum transfer performance boost occurs during $\text{ewc}_{2,2, fc}$, where the increase in performance on the target task is 4.18\%. Interestingly, we experienced a negative transfer performance during $\text{ewc}_{2,2, fc}$. In this experiment, the performance decreased by 1.49\%. Unlike the other experiments, we applied EWC to the top fully-connected layers only. Thus, these results again suggest that applying EWC to the convolutional layers is crucial to generating positive, forward-transfer performance. The effects of catastrophic interference are prevalent in these experiments as well; however, this phenomenon is significantly reduced by layer-wise EWC, as further detailed in the next section. Again, another trade-off presents itself-- we can better mitigate the effects of catastrophic interference at the expense of a smaller gain in forward-transfer performance.  
+ 
+Therefore, it is evident from the results that layer-wise EWC can boost forward-transfer performance, particularly when applying EWC to the convolutional layers. Layer-wise EWC not only selects the optimal weights in preserving previously learned information, but also optimal weights the will boost forward-transfer performance.  
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=12cm]{log_loss.png}
+    \caption{Comparing $\log$ average loss versus elastic weight consolidation (EWC) penalty across all experiments. The magnitude of $\log$ average loss for  $\text{ewc}_{2,1, no \ fc}$ and $\text{ewc}_{2,2, no \ fc}$ is evidently much greater than the other experiments as it fluctuates around 2. There is also no distinct pattern in these results, implying that reinitializing and retraining the top fully-connected layers severely induces catastrophic interference. The $\log$ average loss exponentially decreases with an increasing EWC penalty for $\text{ewc}_{2,1, fc}$, $\text{ewc}_{2,2, fc}$, and $\text{ewc}_{2,0, fc}$. Error bars exhibit the variation in computing the $\log$ average loss for each experiment.}
+\end{figure} 
+
+\subsection{Mitigating Catastrophic Interference}
+ As evidenced by the baseline results, training the source and target network using vanilla stochastic gradient descent will induce catastrophic interference. More specifically, for $\text{ewc}_{2,1, no \ fc}$ and $\text{ewc}_{2,2, no \ fc}$, the test accuracy performance (fraction correct) post-transfer on the source task drastically decreased from 0.9095 to 0.1365; for $\text{ewc}_{2,1, fc}$, $\text{ewc}_{2,2, fc}$, and $\text{ewc}_{2,0, fc}$, the decrease in performance was still severe but less drastic dropping from 0.9180 to 0.5671.  
+ 
+ To evaluate the effects of catastrophic interference and EWC, again the experiments were again split up in such a manner that we could evaluate two general scenarios: (1) applying EWC to convolutional layers only ($\text{ewc}_{2,1, no \ fc}$ and $\text{ewc}_{2,2, no \ fc}$) and (2) applying EWC to both convolutional and fully-connected layers ($\text{ewc}_{2,1, fc}$, $\text{ewc}_{2,2, fc}$, and $\text{ewc}_{2,0, fc}$). For each experiment, we plotted the test accuracy performance and loss against an increasing EWC penalty and observed the performance of the target network on both the source and target tasks (see Appendix for detailed results). 
+ 
+ From the results in $\text{ewc}_{2,1, no \ fc}$ and $\text{ewc}_{2,2, no \ fc}$, we can observe that applying EWC to the convolutional layers only does not mitigate catastrophic interference. In both experiments, the test accuracy performance on the source task ranges from 0.10 - 0.15 for varying EWC penalties, which does not differ greatly from baseline results.  We can attribute these results to the fact that we omitted applying EWC to the top fully-connected layers. We know that the fully-connected layers behave as the classifier layers for a given task \citep{krizhevsky2012imagenet}. Therefore, by reinitializng and retraining these layers, we wipe out previous information learned from these classifier layers on the source task through overwriting new information from the target task. In other words, the weights in the fully-connected layers are more influenced by the target task as opposed to the source task. It should be noted that we did not extensively test the event in which we do not reinitialize the fully-connected layers, but rather use the source network's fully-connected layers as an initialization. In this scenario, we hypothesize that catastrophic interference will still occur since we are overwriting the previously learned weights with new information; however, the decrease in source task performance will not be as severe. 
+ 
+ When focusing on $\text{ewc}_{2,1, fc}$, $\text{ewc}_{2,2, fc}$, and $\text{ewc}_{2,0, fc}$, we observe that applying EWC to both the convolutional and fully-connected layers mitigates catastrophic interference. In $\text{ewc}_{2,1, fc}$, the test accuracy performance dropped from 0.902 to 0.604 without applying EWC to the respective layers. After applying EWC to the appropriate layers, we observed a minimum drop of 9.9\% (0.902 to 0.803) for an EWC penalty of 200. Therefore, we mitigated the effects of catastrophic interference by approximately 20\%. Similar results can be found when evaluating $\text{ewc}_{2,2, fc}$. For $\text{ewc}_{2,0, fc}$, the reduction in catastrophic interference was 22\%. Such results suggest that applying EWC to some combination of the convolutional layers does help in mitigating catastrophic interference.  
+ 
+ We also observed how the $\log$ average loss varied with an increasing EWC penalty for each experiment as shown in Figure 1. For $\text{ewc}_{2,1, no \ fc}$ and $\text{ewc}_{2,2, no \ fc}$, the pattern is not well defined, so it is difficult to extrapolate any information from the results. The randomness and large loss magnitude in these results again support previous results, demonstrating that reinitializing and retraining the top fully-connected layers after transfer, leads to drastic effects of catastrophic interference. For $\text{ewc}_{2,1, fc}$, $\text{ewc}_{2,2, fc}$, and $\text{ewc}_{2,0, fc}$, we observe a more defined pattern, where the $\log$ average loss decreases exponentially with an increasing EWC penalty. This was expected since the EWC penalty will slow down learning on the target task in order to retain information from the previous task. Furthermore, these results support the test accuracy performance results on the source task, showing the importance of applying EWC to the top fully-connected layers. 
+ 
+\section{Conclusion}
+
+Layer-wise EWC is a promising technique for both boosting forward-transfer performance and mitigating catastrophic interference on the source task. Surprisingly, layer-wise EWC not only selects the optimal weights in preserving previously learned information, but also the same optimal weights that will boost forward-transfer performance. More work, however, needs to be conducted on layer-wise EWC. In our preliminary experiments, we held the EWC penalty constant across all appropriate layers. In general, we would like to apply EWC penalties in such a way where there is a penalty of zero on the fully connected layers and a monotonic increase towards to the feature input layer. We believe that this may lead to greater forward-transfer performance and reduction of catastrophic interference. Furthermore, we will test whether layer-wise EWC can withstand more complex transfer scenarios. Although such work may challenge the potential of layer-wise EWC, preliminary results show that this technique may prove valuable to the domains of transfer, multi-task, and lifelong learning. 
+
+\bibliography{main}
+
+
+\section{Appendix}
+
+\begin{table}[h]
+  \label{sample-table}
+  \centering
+  \begin{tabular}{lll}
+    \toprule
+    \toprule
+    Hyperparameter     & Size  \\
+    \midrule
+    Learning Rate & 0.001     \\
+    Dropout     & 0.75    \\
+    Batch Size     & 128       \\
+    Number of Conv. Layers & 2  \\ 
+    Number of Iterations per Epoch & 100 \\ 
+    Number of Epochs &  200 \\ 
+    \bottomrule
+  \end{tabular}
+  \caption{Hyperparameters for transfer in MNIST using simple CNN}
+\end{table}
+
+\subsection{Permuted MNIST Experiments}
+
+\subsubsection{Experiment 1: $\text{ewc}_{2,1, no \ fc}$}
+
+\pagebreak
+\begin{figure}[h!]
+    \centering 
+    \includegraphics[width=10cm]{experiment_1/fraction_correct_target_4.png}
+    \caption{Fraction Correct vs. Epoch (Target)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_1/fraction_correct_source_4.png}
+    \caption{Fraction Correct vs. Epoch (Source)}
+\end{figure}
+\pagebreak 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_1/loss_target_4.png}
+    \caption{Loss vs. Epoch (Target)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_1/loss_source_4.png}
+    \caption{Loss vs. Epoch (Source)}
+\end{figure}
+\pagebreak
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_1/avg_loss_4.png}
+    \caption{$\log$ Average Loss versus EWC Penalty}
+\end{figure} 
+
+
+
+\subsubsection{Experiment 2: $\text{ewc}_{2,2, no \ fc}$}
+\begin{figure}[h!]
+    \centering 
+    \includegraphics[width=10cm]{experiment_1/fraction_correct_target_4.png}
+    \caption{Fraction Correct vs. Epoch (Target)}
+\end{figure}
+
+\pagebreak 
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_2/fraction_correct_source_8.png}
+    \caption{Fraction Correct vs. Epoch (Source)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_2/loss_target_8.png}
+    \caption{Loss vs. Epoch (Target)}
+\end{figure}
+
+\pagebreak
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_2/loss_source_8.png}
+    \caption{Loss vs. Epoch (Source)}
+\end{figure} 
+
+\pagebreak
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_2/avg_loss_8.png}
+    \caption{$\log$ Average Loss versus EWC Penalty}
+\end{figure} 
+
+\subsubsection{Experiment 3: $\text{ewc}_{2,1, fc}$}
+\begin{figure}[h!]
+    \centering 
+    \includegraphics[width=10cm]{experiment_3/fraction_correct_target_4b.png}
+    \caption{Fraction Correct vs. Epoch (Target)}
+\end{figure}
+
+\pagebreak
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_3/fraction_correct_source_4b.png}
+    \caption{Fraction Correct vs. Epoch (Source)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_3/loss_target_4b.png}
+    \caption{Loss vs. Epoch (Target)}
+\end{figure}
+
+\pagebreak
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_3/loss_source_4b.png}
+    \caption{Loss vs. Epoch (Source)}
+\end{figure} 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_3/avg_loss_4b.png}
+    \caption{$\log$ Average Loss versus EWC Penalty}
+\end{figure} 
+
+\pagebreak
+
+\subsubsection{Experiment 4: $\text{ewc}_{2,2, fc}$}
+\begin{figure}[h!]
+    \centering 
+    \includegraphics[width=10cm]{experiment_4/fraction_correct_target_8b.png}
+    \caption{Fraction Correct vs. Epoch (Target)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_4/fraction_correct_source_8b.png}
+    \caption{Fraction Correct vs. Epoch (Source)}
+\end{figure}
+
+\pagebreak
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_4/loss_target_8b.png}
+    \caption{Loss vs. Epoch (Target)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_4/loss_source_8b.png}
+    \caption{Loss vs. Epoch (Source)}
+    
+\pagebreak 
+
+\end{figure} 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=8cm]{experiment_4/avg_loss_8b.png}
+    \caption{$\log$ Average Loss versus EWC Penalty}
+\end{figure} 
+
+\subsubsection{Experiment 5: $\text{ewc}_{2,0, fc}$}
+\begin{figure}[h!]
+    \centering 
+    \includegraphics[width=10cm]{experiment_5/fraction_correct_target_0b.png}
+    \caption{Fraction Correct vs. Epoch (Target)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_5/fraction_correct_source_0b.png}
+    \caption{Fraction Correct vs. Epoch (Source)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_5/loss_target_0b.png}
+    \caption{Loss vs. Epoch (Target)}
+\end{figure}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_5/loss_source_0b.png}
+    \caption{Loss vs. Epoch (Source)}
+\end{figure} 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=10cm]{experiment_5/avg_loss_0b.png}
+    \caption{$\log$ Average Loss versus EWC Penalty}
+\end{figure} 
+
+
+
+
+% \pagebreak
+
+% \subsubsection{Experiment 2}
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_0_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_20_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_40_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_60_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_80_loss.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_100_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_120_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_140_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_160_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_180_loss.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_200_loss.png}
+        
+        
+%         \caption{Loss performance over increasing EWC penalties for Experiment 2.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_0_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_20_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_40_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_60_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_80_test.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_100_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_120_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_140_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_160_test.png}
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_180_test.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_200_test.png}
+        
+        
+%         \caption{Test accuracy performance over increasing EWC penalties for Experiment 2.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=8cm]{experiment_2/simple_cnn_ewc_loss_vs_penalty.png}
+%         \caption{Average loss over increasing EWC penalties for Experiment 2.}
+% \end{figure*}
+
+
+% \subsubsection{Experiment 3}
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_0_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_20_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_40_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_60_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_80_loss.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_100_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_120_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_140_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_160_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_180_loss.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_2/simple_cnn_ewc_200_loss.png}
+        
+        
+%         \caption{Loss performance over increasing EWC penalties for Experiment 3.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_0_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_20_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_40_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_60_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_80_test.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_100_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_120_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_140_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_160_test.png}
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_180_test.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_3/simple_cnn_ewc_200_test.png}
+        
+        
+%         \caption{Test accuracy performance over increasing EWC penalties for Experiment 3.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=8cm]{experiment_3/simple_cnn_ewc_loss_vs_penalty.png}
+%         \caption{Average loss over increasing EWC penalties for Experiment 3.}
+% \end{figure*}
+
+% \subsubsection{Experiment 4}
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_0_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_20_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_40_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_60_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_80_loss.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_100_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_120_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_140_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_160_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_180_loss.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_200_loss.png}
+        
+        
+%         \caption{Loss performance over increasing EWC penalties for Experiment 4.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_0_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_20_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_40_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_60_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_80_test.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_100_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_120_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_140_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_160_test.png}
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_180_test.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_4/simple_cnn_ewc_200_test.png}
+        
+        
+%         \caption{Test accuracy performance over increasing EWC penalties for Experiment 4.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=8cm]{experiment_4/simple_cnn_ewc_loss_vs_penalty.png}
+%         \caption{Average loss over increasing EWC penalties for Experiment 4.}
+% \end{figure*}
+
+% \subsubsection{Experiment 5}
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_0_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_20_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_40_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_60_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_80_loss.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_100_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_120_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_140_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_160_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_180_loss.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_200_loss.png}
+        
+        
+%         \caption{Loss performance over increasing EWC penalties for Experiment 5.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_0_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_20_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_40_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_60_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_80_test.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_100_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_120_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_140_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_160_test.png}
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_180_test.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_5/simple_cnn_ewc_200_test.png}
+        
+        
+%         \caption{Test accuracy performance over increasing EWC penalties for Experiment 5.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=8cm]{experiment_5/simple_cnn_ewc_loss_vs_penalty.png}
+%         \caption{Average loss over increasing EWC penalties for Experiment 5.}
+% \end{figure*}
+
+% \subsubsection{Experiment 6}
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_0_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_20_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_40_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_60_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_80_loss.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_100_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_120_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_140_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_160_loss.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_180_loss.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_200_loss.png}
+        
+        
+%         \caption{Loss performance over increasing EWC penalties for Experiment 6.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_0_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_20_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_40_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_60_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_80_test.png}
+        
+%         \medskip 
+    
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_100_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_120_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_140_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_160_test.png}
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_180_test.png}
+        
+%         \medskip 
+        
+%         \includegraphics[width=2.5cm]{experiment_6/simple_cnn_ewc_200_test.png}
+        
+        
+%         \caption{Test accuracy performance over increasing EWC penalties for Experiment 6.}
+% \end{figure*}
+
+% \begin{figure*}[h!]
+%         \centering
+%         \includegraphics[width=8cm]{experiment_6/simple_cnn_ewc_loss_vs_penalty.png}
+%         \caption{Average loss over increasing EWC penalties for Experiment 6.}
+% \end{figure*}
+
+
+
+\end{document}
